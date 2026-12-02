@@ -1,47 +1,70 @@
-
-# 放在 repo 的 .github/workflows/update-mobile.yml
-# 每次 data.bin 有更新，就自動重新產生 mobile/replay.bin 和 mobile/version.json
+# 放在新 repo 的 .github/workflows/update-data.yml
+# 每小時去 nq-replay 看 data.bin 有沒有更新；有更新就重新產生 replay.bin 和 version.json
 name: 自動更新複盤資料
- 
+
 on:
+  schedule:
+    - cron: '17 * * * *'    # 每小時檢查一次（台灣時間每小時的 17 分）
+  workflow_dispatch:         # 也可以在 Actions 頁面按「Run workflow」馬上更新
   push:
     branches: [main]
     paths:
-      - data.bin
       - build_mobile.py
-  workflow_dispatch:        # 也可以在 Actions 頁面手動按「Run workflow」
- 
+      - .github/workflows/update-data.yml
+
 permissions:
   contents: write
   pages: write
- 
+
+env:
+  SRC: https://raw.githubusercontent.com/sdkoppwdo/nq-replay/main/data.bin
+
 jobs:
-  build:
+  update:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
- 
+
+      - name: 檢查 data.bin 有沒有更新
+        id: check
+        run: |
+          NEW=$(curl -fsSI "$SRC" | tr -d '\r' | awk 'tolower($1)=="etag:"{gsub(/"/,"",$2); print $2}')
+          OLD=$(cat source_version.txt 2>/dev/null || echo none)
+          echo "新：$NEW　舊：$OLD"
+          if [ -z "$NEW" ]; then echo "讀不到 nq-replay 的 data.bin"; exit 1; fi
+          if [ "$NEW" = "$OLD" ] && [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "changed=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=yes" >> "$GITHUB_OUTPUT"
+            echo "$NEW" > source_version.txt
+          fi
+
       - uses: actions/setup-python@v5
+        if: steps.check.outputs.changed == 'yes'
         with:
           python-version: '3.12'
- 
-      - name: 從 data.bin 產生複盤資料
-        run: python build_mobile.py data.bin mobile
- 
+
+      - name: 下載 data.bin 並產生複盤資料
+        if: steps.check.outputs.changed == 'yes'
+        run: |
+          curl -fsSL -o /tmp/data.bin "$SRC"
+          python build_mobile.py /tmp/data.bin .
+
       - name: 存回 repo
+        if: steps.check.outputs.changed == 'yes'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add mobile/replay.bin mobile/version.json
+          git add replay.bin version.json source_version.txt
           if git diff --cached --quiet; then
             echo "資料沒有變化"
           else
-            git commit -m "自動更新複盤資料（mobile/replay.bin）"
+            git commit -m "自動更新複盤資料"
             git push
           fi
- 
+
       - name: 重新發佈網站
+        if: steps.check.outputs.changed == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X POST "repos/${{ github.repository }}/pages/builds" || echo "略過（網站會自己更新）"
- 
